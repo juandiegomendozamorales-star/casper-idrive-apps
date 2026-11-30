@@ -24,6 +24,7 @@ const isNum = (v) => typeof v === 'number' && isFinite(v);
 
 function start(env) {
     const { car, settings, dataDir, log } = env;
+    const airNow = () => { try { const a = env.air && env.air(); return a && isNum(a.kpa) && isNum(a.amb) ? { kpa: a.kpa, amb: a.amb } : null; } catch (e) { return null; } };
     const FILE = path.join(dataDir || '.', 'dyno_runs.json');
     let saved = { runs: [], baseline: null };
     try { saved = Object.assign(saved, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first start */ }
@@ -46,7 +47,7 @@ function start(env) {
         });
         const pk = curve.reduce((a, c) => (c.p > a.p ? c : a), curve[0]);
         const tk = curve.reduce((a, c) => (c.t > a.t ? c : a), curve[0]);
-        return { at, curve, peakP: pk.p, peakPrpm: pk.rpm, peakT: tk.t, peakTrpm: tk.rpm, kg: kg(), loss: loss(),
+        return { at, curve, peakP: pk.p, peakPrpm: pk.rpm, peakT: tk.t, peakTrpm: tk.rpm, kg: kg(), loss: loss(), air: airNow(),
             v0: pts[0].v, v1: pts[pts.length - 1].v };
     }
     function finish() {

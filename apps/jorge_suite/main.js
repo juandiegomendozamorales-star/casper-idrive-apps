@@ -62,6 +62,12 @@ function air(kpa, tc, rh) {
     const ratio = rho / 1.225;
     return { ratio, da: 44330.8 * (1 - Math.pow(ratio, 0.234969)), cf: 1.18 * (990 / pd) * Math.sqrt((tc + 273) / 298) - 0.18 };
 }
+/** a mixed toward b by t (0..1), as '#rrggbb'. */
+function mixHex(a, b, t) {
+    const v = (c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    const x = v(a), y = v(b);
+    return '#' + x.map((c, i) => ('0' + Math.round(c + (y[i] - c) * t).toString(16)).slice(-2)).join('');
+}
 const thousands = (n) => { const s = String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); return n < 0 ? '-' + s : s; };
 
 mgu.run({
@@ -71,11 +77,11 @@ mgu.run({
         let page = P_ESS, ctxTheme = null;
         const shown = (pages) => () => ui.isVisible('MAIN') && pages.indexOf(page) >= 0;
         const ess = new EssSensors(ctx, log, shown([P_ESS])).start();
-        const da = new DaSensors(ctx, log, shown([P_DA, P_TIME])).start();
+        const da = new DaSensors(ctx, log, shown([P_DA, P_TIME, P_DYNO])).start();     // DYNO keeps the air of each pull
         const ff = new FfSensors(ctx, log).start();
         const num = (k) => Number(settings.get(k));
         const health = Health.start(log, () => TABS[page]);
-        const dyno = Dyno.start({ car, settings, dataDir: ctx.dataDir, log });
+        const dyno = Dyno.start({ car, settings, dataDir: ctx.dataDir, log, air: () => readings(car.data()) });
         // iDrive 7 (1920 x 720): the kit draws the page 1.16 x there against 1.42 x on iDrive 8, so the words
         // (not the big figures, which already fill their boxes) and the bars they sit in are a fifth bigger
         const ID7 = !ui.id8, Z = ID7 ? 1.2 : 1;
@@ -654,75 +660,151 @@ mgu.run({
         /** AJUSTES > ESSENTIALS: how many boxes, the value in each (< >), MIN / MAX for the temperatures. */
         let picking = null;               // the box whose value is being chosen from the list, or null
         /** Every value, 5 across: tap one to put it in the box. */
-        /* ---------- DYNO: the curves on the left, the peaks on the right ---------- */
-        const HPC = RED, TQC = BLUE1;
-        function dynoPlot(cv, x, y, w, h, cur, base) {
-            const rMin = 1000, rMax = 7500;
-            const all = [cur, base].filter(Boolean).reduce((a, r) => a.concat(r.curve), []);
-            const nice = (v, st) => Math.max(st, Math.ceil(v / st) * st);
-            const pMax = nice(Math.max(300, ...all.map((c) => c.p / HP_W * 1.1)), 100);
-            const tMax = nice(Math.max(300, ...all.map((c) => c.t * LBFT_NM * 1.1)), 100);
-            const X = (r) => x + (G.clamp(r, rMin, rMax) - rMin) / (rMax - rMin) * w;
-            const YP = (v) => y + h - v / pMax * h, YT = (v) => y + h - v / tMax * h;
-            for (let i = 0; i <= 4; i++) {
-                const yy = y + i / 4 * h;
-                cv.fillRect(x, yy, w, 1, EDGE);
-                cv.text(String(Math.round(pMax * (1 - i / 4))), x - 12, yy + 7, 19, HPC, { font: LABF, align: 'right' });
-                cv.text(String(Math.round(tMax * (1 - i / 4))), x + w + 12, yy + 7, 19, TQC, { font: LABF });
+        /* ---------- DYNO (Jorge 2026-11-30, his "opcion 2"): the curve on the whole screen, the peaks written on it,
+           DA / REAL-SAE / BASE / BORRAR on top. The power is what the car makes where it is (REAL); SAE corrects it
+           to SAE J1349 air (25 °C, 99 kPa dry) with the air of that pull. ---------- */
+        const HPC = RED, TQC = BLUE1, BASEC = '#4a5462';
+        /** The air of a run: DA (m) and the SAE factor, from the pressure / temperature kept with it. */
+        function runAir(run) {
+            const a = run && run.air;
+            return a ? air(a.kpa, a.amb, num('humidity')) : null;
+        }
+        function dashV(cv, x, y0, y1, col) { for (let y = y0; y < y1; y += 14) cv.fillRect(x - 1, y, 2, Math.min(7, y1 - y), col); }
+        /** Area under a trace, fading from a (at the top of the plot) to 0 at the baseline. */
+        function fadeUnder(cv, pts, yTop, yBase, col, a) {
+            const bands = 24, bh = (yBase - yTop) / bands;
+            for (let i = 1; i < pts.length; i++) {
+                const [xa, ya] = pts[i - 1], [xb, yb] = pts[i];
+                for (let px = Math.round(xa); px < Math.round(xb); px++) {      // each column once: no seams
+                    const t = xb === xa ? 0 : G.clamp((px + 0.5 - xa) / (xb - xa), 0, 1), top = ya + (yb - ya) * t;
+                    for (let k = 0; k < bands; k++) {
+                        const b0 = yTop + k * bh, b1 = b0 + bh;
+                        if (b1 <= top) continue;
+                        cv.fillRect(px, Math.max(top, b0), 1, b1 - Math.max(top, b0), withAlpha(col, a * (1 - (k + 0.5) / bands)));
+                    }
+                }
             }
-            for (let r = 1000; r <= rMax; r += 1000) {
-                cv.fillRect(X(r), y, 1, h, '#1a222e');
-                cv.text(String(r / 1000), X(r), y + h + 26, 19, DIM, { font: LABF, align: 'center' });
-            }
-            const line = (run, key, Y, conv, col, width) => {
-                const pts = run.curve.map((c) => [X(c.rpm), Y(conv(c[key]))]);
-                if (pts.length > 1) cv.polyline(pts, width, col);
-                return pts;
-            };
-            const hp = (v) => v / HP_W, lb = (v) => v * LBFT_NM;
-            if (base && base !== cur) { line(base, 'p', YP, hp, '#55606f', 2.5); line(base, 't', YT, lb, '#3b4552', 2); }
-            if (cur) {
-                const pp = line(cur, 'p', YP, hp, HPC, 4);
-                if (pp.length > 1) cv.fillUnder(pp, y + h, withAlpha(HPC, 0.12));
-                line(cur, 't', YT, lb, TQC, 3);
-            }
+        }
+        function glowLine(cv, pts, col, width) {
+            if (pts.length < 2) return;
+            // solid halos (an alpha one would leave dots where the segments meet)
+            cv.polyline(pts, width * 3.4, mixHex(col, BG, 0.82));
+            cv.polyline(pts, width * 2.2, mixHex(col, BG, 0.6));
+            cv.polyline(pts, width, col);
+        }
+        /** A chip / button of the top row; returns its width. */
+        function chip(cv, x, y, h, parts, opts) {
+            const o = opts || {}, pad = 20, gap = 12, fs = 21, sp = 3;
+            const ws = parts.map((p) => cv.textWidth(p[0], fs, { font: LABF, spacing: sp }));
+            const w = ws.reduce((a, b) => a + b, 0) + gap * (parts.length - 1) + pad * 2;
+            cv.roundRect(x, y, w, h, 6, o.fill || PANEL);
+            if (!o.fill) cv.strokeRoundRect(x, y, w, h, 6, 2, o.edge || EDGE);
+            let tx = x + pad;
+            parts.forEach((p, i) => { cv.text(p[0], tx, y + h / 2 + fs * 0.36, fs, p[1] || WHITE, { font: LABF, spacing: sp }); tx += ws[i] + gap; });
+            if (o.run) cv.target(x, y, w, h, o.run, o.key);
+            return w;
+        }
+        function chipWidth(cv, parts) {
+            return parts.reduce((a, p) => a + cv.textWidth(p[0], 21, { font: LABF, spacing: 3 }), 0) + 12 * (parts.length - 1) + 40;
         }
         function pDyno(cv, top, bottom, d) {
-            const cur = dyno.current(), base = dyno.base(), live = dyno.live, now = Date.now(), rec = live.state === 'pull';
-            const gap = 14, rw = 400, a = { x: 16, y: top + 2, w: W - 32 - rw - gap, h: bottom - top - 4 };
-            const head = rec ? 'GRABANDO' : live.state === 'done' && now < live.until ? 'PULL NUEVO' : live.state === 'short' && now < live.until ? 'PULL MUY CORTO' : 'DYNO';
-            const hcol = rec ? RED : head === 'PULL NUEVO' ? GREEN : head === 'DYNO' ? '#c9d3e0' : AMBER;
-            const body = panel(cv, a.x, a.y, a.w, a.h, head, hcol);
-            if (rec) cv.circle(a.x + a.w - 26, a.y + HEAD / 2 + 1, 9, Math.floor(now / 300) % 2 ? '#000000' : withAlpha('#000000', 0.3));
-            cv.text('HP', a.x + 18, body + 30, 20, HPC, { font: LABF, spacing: 2 });
-            cv.text('LB-FT', a.x + a.w - 18, body + 30, 20, TQC, { font: LABF, align: 'right', spacing: 2 });
-            if (base && base !== cur) {
-                cv.fillRect(a.x + a.w / 2 - 70, body + 22, 26, 3, '#55606f');
-                cv.text('BASE', a.x + a.w / 2 - 36, body + 30, 20, DIM, { font: LABF, spacing: 2 });
-            }
-            dynoPlot(cv, a.x + 76, body + 48, a.w - 152, a.y + a.h - body - 86, cur, base);
+            const cur = dyno.current(), base0 = dyno.base(), live = dyno.live, now = Date.now(), rec = live.state === 'pull';
+            const base = base0 && cur && base0.at !== cur.at ? base0 : null;
+            const sae = Number(settings.get('dynoSae')) === 1;
+            const ar = runAir(cur), f = sae && ar ? ar.cf : 1;
+            const hp = (v) => v / HP_W * f, lb = (v) => v * LBFT_NM * f;
 
-            // the peaks: two boxes stacked; while a pull records, the power now in the top one
-            const bh = (a.h - gap) / 2, rx = a.x + a.w + gap;
-            const delta = (v, b) => (G.isNum(v) && G.isNum(b) && Math.abs(v - b) >= 0.5 ? [(v > b ? '+' : '') + Math.round(v - b), v > b ? GREEN : RED] : null);
-            const peak = (b, label, col, val, unit, rpm, dl, extra) => {
-                const bd = panel(cv, b.x, b.y, b.w, b.h, label, col);
-                const size = fitSize(cv, G.isNum(val) ? String(Math.round(val)) : '--', 110, b.w - 50, unit, 30);
-                figure(cv, b.x + b.w / 2, (bd + b.y + b.h - 34) / 2 + size * 0.36, G.isNum(val) ? String(Math.round(val)) : '--', size, WHITE, unit, 30);
-                row3(cv, b.x, b.y + b.h - 16, b.w, [rpm ? ['@', rpm] : null, extra, dl ? ['', dl[0], dl[1]] : null]);
+            // the top row: status / DA, REAL | SAE, BASE, BORRAR - centred
+            const rowY = top + 6, rowH = 50;
+            const status = rec ? ['GRABANDO', RED] : live.state === 'done' && now < live.until ? ['PULL NUEVO', GREEN]
+                : live.state === 'short' && now < live.until ? ['PULL MUY CORTO', AMBER] : null;
+            const daParts = [['DA', DIM], [ar ? thousands(Math.round(ar.da / 10) * 10) + ' M' : '--', WHITE]];
+            const segW = (s) => cv.textWidth(s, 21, { font: LABF, spacing: 3 }) + 40;
+            const items = [status ? chipWidth(cv, [[status[0]]]) : chipWidth(cv, daParts), segW('REAL') + segW('SAE'),
+                chipWidth(cv, [['BASE']]), chipWidth(cv, [['BORRAR']])];
+            let x = W / 2 - (items.reduce((a, b) => a + b, 0) + 14 * (items.length - 1)) / 2;
+            if (status) chip(cv, x, rowY, rowH, [[status[0], '#000000']], { fill: status[1] });
+            else chip(cv, x, rowY, rowH, daParts);
+            x += items[0] + 14;
+            const seg = (label, on, col, sx, run) => {
+                const w = segW(label);
+                if (on) cv.roundRect(sx, rowY, w, rowH, 6, col);
+                cv.text(label, sx + w / 2, rowY + rowH / 2 + 21 * 0.36, 21, on ? '#000000' : DIM, { font: LABF, spacing: 3, align: 'center' });
+                cv.target(sx, rowY, w, rowH, run, 'dyno' + label);
+                return w;
             };
-            const B1 = { x: rx, y: a.y, w: rw, h: bh }, B2 = { x: rx, y: a.y + bh + gap, w: rw, h: bh };
-            if (rec) {
-                peak(B1, 'AHORA', RED, G.isNum(live.power) ? live.power / HP_W : null, 'hp', thousands(d.rpm || 0), null, null);
-            } else {
-                const bp = base && base !== cur ? base : null;
-                peak(B1, 'HP', HPC, cur ? cur.peakP / HP_W : null, 'hp', cur && thousands(cur.peakPrpm), cur && bp ? delta(cur.peakP / HP_W, bp.peakP / HP_W) : null,
-                    cur ? ['RUEDAS', String(Math.round(cur.peakP * (1 - cur.loss / 100) / HP_W))] : null);
-            }
-            const bp = base && base !== cur ? base : null;
-            peak(B2, 'LB-FT', TQC, cur ? cur.peakT * LBFT_NM : null, 'lb-ft', cur && thousands(cur.peakTrpm), cur && bp ? delta(cur.peakT * LBFT_NM, bp.peakT * LBFT_NM) : null, null);
-        }
+            cv.strokeRoundRect(x, rowY, items[1], rowH, 6, 2, '#3a4656');
+            const setSae = (v) => () => { settings.set('dynoSae', v); return render(); };
+            const w1 = seg('REAL', !sae, '#e8edf3', x, setSae(0));
+            seg('SAE', sae, AMBER, x + w1, setSae(1));
+            x += items[1] + 14;
+            x += chip(cv, x, rowY, rowH, [['BASE', base0 ? '#000000' : '#c9d3e0']], { fill: base0 ? '#c9d3e0' : null, edge: '#3a4656',
+                run: () => { dyno.toggleBase(); return render(); }, key: 'dynoBase' }) + 14;
+            chip(cv, x, rowY, rowH, [['BORRAR', '#c9d3e0']], { edge: '#3a4656', run: () => { dyno.clear(); return render(); }, key: 'dynoClear' });
 
+            // the plot: the whole width under the row, rpm along the bottom
+            const px = 40, pw = W - 80, py = rowY + rowH + 20, ph = bottom - 40 - py;
+            const runs = [cur, base].filter(Boolean), all = runs.reduce((a, r) => a.concat(r.curve), []);
+            const rMax = all.length ? Math.ceil(Math.max(...all.map((c) => c.rpm)) / 500) * 500 : 7000;
+            const rMin = all.length ? Math.min(rMax - 2000, Math.floor(Math.min(...all.map((c) => c.rpm)) / 500) * 500) : 2000;
+            const top1 = all.length ? Math.max(...all.map((c) => Math.max(c.p / HP_W, c.t * LBFT_NM))) : 400;
+            const vMax = Math.max(100, top1 * 1.6);                      // the same scale whatever REAL / SAE: only the figures change
+            const X = (r) => px + (r - rMin) / (rMax - rMin) * pw, Y = (v) => py + ph - v / vMax * ph;
+            for (let r = Math.ceil(rMin / 1000) * 1000; r <= rMax; r += 1000) {
+                cv.fillRect(X(r) - 1, py, 2, ph, '#141a22');
+                cv.text(String(r / 1000), X(r), py + ph + 34, 24, DIM, { font: NUMF, align: 'center' });
+            }
+            cv.fillRect(px, py + ph, pw, 2, '#3a414d');
+            const trace = (run, key, conv) => run.curve.map((c) => [X(c.rpm), Y(conv(c[key]))]);
+            const rhp = (v) => v / HP_W, rlb = (v) => v * LBFT_NM;
+            if (base) { cv.polyline(trace(base, 't', rlb), 3, BASEC); cv.polyline(trace(base, 'p', rhp), 3, BASEC); }
+            if (!cur) {
+                cv.text(rec ? '' : 'SIN PULL', W / 2, py + ph / 2, 30, DIM, { font: LABF, align: 'center', spacing: 4 });
+            } else {
+                const tq = trace(cur, 't', rlb), pw2 = trace(cur, 'p', rhp), dim = rec ? 0.35 : 1;
+                fadeUnder(cv, tq, py, py + ph, TQC, 0.30 * dim);
+                fadeUnder(cv, pw2, py, py + ph, HPC, 0.45 * dim);
+                glowLine(cv, tq, rec ? withAlpha(TQC, 0.4) : TQC, 4);
+                glowLine(cv, pw2, rec ? withAlpha(HPC, 0.4) : HPC, 4);
+                if (!rec) {
+                    // the peaks: a ring on the curve, a dashed line down, the figure above; the left one written to the left
+                    const pk = { x: X(cur.peakPrpm), y: Y(rhp(cur.peakP)), col: HPC, v: hp(cur.peakP), unit: 'HP', rpm: cur.peakPrpm,
+                        dl: base ? hp(cur.peakP) - base.peakP / HP_W * (sae && runAir(base) ? runAir(base).cf : 1) : null };
+                    const pt = { x: X(cur.peakTrpm), y: Y(rlb(cur.peakT)), col: TQC, v: lb(cur.peakT), unit: 'LB-FT', rpm: cur.peakTrpm,
+                        dl: base ? lb(cur.peakT) - base.peakT * LBFT_NM * (sae && runAir(base) ? runAir(base).cf : 1) : null };
+                    const [L, R] = pk.x <= pt.x ? [pk, pt] : [pt, pk];
+                    const bs = 84, us = 34;
+                    const lab = [L, R].map((p, i) => {
+                        const big = String(Math.round(p.v)), bw = cv.textWidth(big, bs, { font: NUMF }), uw = cv.textWidth(p.unit, us, { font: LABF }) + 10;
+                        const d = p.dl !== null && Math.abs(p.dl) >= 0.5 ? (p.dl > 0 ? '+' : '') + Math.round(p.dl) : '';
+                        const dw = d ? cv.textWidth(d, 30, { font: NUMF }) + 14 : 0, tw = bw + uw + dw;
+                        const x0 = G.clamp(i === 0 ? p.x - 24 - tw : p.x + 24, px, px + pw - tw);
+                        return { big, bw, uw, d, tw, x0, yb: Math.max(py + 84, p.y - 72) };
+                    });
+                    // peaks too close for a figure each side: the figures go to the two top corners instead
+                    if (lab[0].x0 + lab[0].tw + 30 > lab[1].x0) {
+                        lab[0].x0 = px; lab[1].x0 = px + pw - lab[1].tw;
+                        lab[0].yb = lab[1].yb = py + 84;
+                    }
+                    [L, R].forEach((p, i) => {
+                        dashV(cv, p.x, p.y + 12, py + ph, withAlpha(p.col, 0.7));
+                        cv.circle(p.x, p.y, 12, p.col); cv.circle(p.x, p.y, 7, BG);
+                        const { big, bw, uw, d, tw, x0, yb } = lab[i];
+                        cv.text(big, x0, yb, bs, WHITE, { font: NUMF });
+                        cv.text(p.unit, x0 + bw + 10, yb, us, p.col, { font: LABF });
+                        if (d) cv.text(d, x0 + bw + uw + 14, yb, 30, p.dl > 0 ? GREEN : RED, { font: NUMF });
+                        cv.text('@ ' + thousands(p.rpm), i === 0 ? x0 + tw : x0, yb + 38, 26, DIM, { font: LABF, spacing: 3, align: i === 0 ? 'right' : 'left' });
+                    });
+                }
+            }
+            if (rec) {
+                // while a pull records: the power now, big in the middle
+                const an = sae ? air(readings(d).kpa, readings(d).amb, num('humidity')) : null, fn = an ? an.cf : 1;
+                const v = G.isNum(live.power) ? String(Math.round(live.power / HP_W * fn)) : '--';
+                figure(cv, W / 2, py + ph / 2 + 150 * 0.36, v, 150, WHITE, 'HP', 40);
+                cv.text('@ ' + thousands(d.rpm || 0), W / 2, py + ph / 2 + 150 * 0.36 + 50, 26, DIM, { font: LABF, align: 'center', spacing: 3 });
+            }
+        }
         function pickList(cv, y0, bottom) {
             const key = 'g' + (picking + 1), cur = slots()[picking];
             cv.text('RECUADRO ' + (picking + 1), 16, y0 + 32, 24, WHITE, { font: LABF, spacing: 3 });

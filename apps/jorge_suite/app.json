@@ -475,6 +475,13 @@
       "hidden": true
     },
     {
+      "key": "dynoSae",
+      "label": "DYNO en SAE",
+      "type": "number",
+      "default": 0,
+      "hidden": true
+    },
+    {
       "key": "gN",
       "label": "Recuadros en ESSENTIALS",
       "type": "number",
