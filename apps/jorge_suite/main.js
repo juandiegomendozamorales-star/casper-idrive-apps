@@ -24,6 +24,7 @@ const FfSensors = require('./ff_sensors').Sensors;
 const LOGO = require('./logo');
 const Health = require('./health');
 const CH = require('./channels');
+const Dyno = require('./dyno');
 
 const W = 1600, H = 520;
 const BG = '#030507', WHITE = '#ffffff', DIM = '#8fa0b8', FAINT = '#5d6a7e', TRACK = '#141c28';
@@ -37,8 +38,9 @@ const LOGO_ALPHA = LOOK === 'termo' ? 0.12 : 0.30;
 const NUMF = 'rnum', LABF = 'rlab', EDGE = '#26303d', PANEL = '#0b0f15', HEAD_H = 40;
 const F = (c) => (G.isNum(c) ? c * 9 / 5 + 32 : null);
 
-const TABS = ['ESSENTIALS', 'ETANOL', 'CALCULADORA', 'DENSITY', 'TIEMPOS', 'AJUSTES'];
-const P_ESS = 0, P_ETH = 1, P_CALC = 2, P_DA = 3, P_TIME = 4, P_SET = 5;
+const TABS = ['ESSENTIALS', 'ETANOL', 'CALCULADORA', 'DENSITY', 'TIEMPOS', 'DYNO', 'AJUSTES'];
+const P_ESS = 0, P_ETH = 1, P_CALC = 2, P_DA = 3, P_TIME = 4, P_DYNO = 5, P_SET = 6;
+const HP_W = 745.7, LBFT_NM = 0.73756;
 
 /* ---------- ESSENTIALS ---------- */
 const READY = 'READY TO FUCK', TIRED = 'ESTOY CANSADO JEFE', NEAR = 'CERCA DEL LIMITE';
@@ -65,7 +67,7 @@ const thousands = (n) => { const s = String(Math.abs(Math.round(n))).replace(/\B
 mgu.run({
     async start(ctx) {
         const { ui, settings, log } = ctx;
-        const car = new Car(ctx, ['rpm', 'speed', 'temps', 'gear']);
+        const car = new Car(ctx, ['rpm', 'speed', 'accel', 'temps', 'gear']);
         let page = P_ESS, ctxTheme = null;
         const shown = (pages) => () => ui.isVisible('MAIN') && pages.indexOf(page) >= 0;
         const ess = new EssSensors(ctx, log, shown([P_ESS])).start();
@@ -73,6 +75,7 @@ mgu.run({
         const ff = new FfSensors(ctx, log).start();
         const num = (k) => Number(settings.get(k));
         const health = Health.start(log, () => TABS[page]);
+        const dyno = Dyno.start({ car, settings, dataDir: ctx.dataDir, log });
         // iDrive 7 (1920 x 720): the kit draws the page 1.16 x there against 1.42 x on iDrive 8, so the words
         // (not the big figures, which already fill their boxes) and the bars they sit in are a fifth bigger
         const ID7 = !ui.id8, Z = ID7 ? 1.2 : 1;
@@ -651,6 +654,75 @@ mgu.run({
         /** AJUSTES > ESSENTIALS: how many boxes, the value in each (< >), MIN / MAX for the temperatures. */
         let picking = null;               // the box whose value is being chosen from the list, or null
         /** Every value, 5 across: tap one to put it in the box. */
+        /* ---------- DYNO: the curves on the left, the peaks on the right ---------- */
+        const HPC = RED, TQC = BLUE1;
+        function dynoPlot(cv, x, y, w, h, cur, base) {
+            const rMin = 1000, rMax = 7500;
+            const all = [cur, base].filter(Boolean).reduce((a, r) => a.concat(r.curve), []);
+            const nice = (v, st) => Math.max(st, Math.ceil(v / st) * st);
+            const pMax = nice(Math.max(300, ...all.map((c) => c.p / HP_W * 1.1)), 100);
+            const tMax = nice(Math.max(300, ...all.map((c) => c.t * LBFT_NM * 1.1)), 100);
+            const X = (r) => x + (G.clamp(r, rMin, rMax) - rMin) / (rMax - rMin) * w;
+            const YP = (v) => y + h - v / pMax * h, YT = (v) => y + h - v / tMax * h;
+            for (let i = 0; i <= 4; i++) {
+                const yy = y + i / 4 * h;
+                cv.fillRect(x, yy, w, 1, EDGE);
+                cv.text(String(Math.round(pMax * (1 - i / 4))), x - 12, yy + 7, 19, HPC, { font: LABF, align: 'right' });
+                cv.text(String(Math.round(tMax * (1 - i / 4))), x + w + 12, yy + 7, 19, TQC, { font: LABF });
+            }
+            for (let r = 1000; r <= rMax; r += 1000) {
+                cv.fillRect(X(r), y, 1, h, '#1a222e');
+                cv.text(String(r / 1000), X(r), y + h + 26, 19, DIM, { font: LABF, align: 'center' });
+            }
+            const line = (run, key, Y, conv, col, width) => {
+                const pts = run.curve.map((c) => [X(c.rpm), Y(conv(c[key]))]);
+                if (pts.length > 1) cv.polyline(pts, width, col);
+                return pts;
+            };
+            const hp = (v) => v / HP_W, lb = (v) => v * LBFT_NM;
+            if (base && base !== cur) { line(base, 'p', YP, hp, '#55606f', 2.5); line(base, 't', YT, lb, '#3b4552', 2); }
+            if (cur) {
+                const pp = line(cur, 'p', YP, hp, HPC, 4);
+                if (pp.length > 1) cv.fillUnder(pp, y + h, withAlpha(HPC, 0.12));
+                line(cur, 't', YT, lb, TQC, 3);
+            }
+        }
+        function pDyno(cv, top, bottom, d) {
+            const cur = dyno.current(), base = dyno.base(), live = dyno.live, now = Date.now(), rec = live.state === 'pull';
+            const gap = 14, rw = 400, a = { x: 16, y: top + 2, w: W - 32 - rw - gap, h: bottom - top - 4 };
+            const head = rec ? 'GRABANDO' : live.state === 'done' && now < live.until ? 'PULL NUEVO' : live.state === 'short' && now < live.until ? 'PULL MUY CORTO' : 'DYNO';
+            const hcol = rec ? RED : head === 'PULL NUEVO' ? GREEN : head === 'DYNO' ? '#c9d3e0' : AMBER;
+            const body = panel(cv, a.x, a.y, a.w, a.h, head, hcol);
+            if (rec) cv.circle(a.x + a.w - 26, a.y + HEAD / 2 + 1, 9, Math.floor(now / 300) % 2 ? '#000000' : withAlpha('#000000', 0.3));
+            cv.text('HP', a.x + 18, body + 30, 20, HPC, { font: LABF, spacing: 2 });
+            cv.text('LB-FT', a.x + a.w - 18, body + 30, 20, TQC, { font: LABF, align: 'right', spacing: 2 });
+            if (base && base !== cur) {
+                cv.fillRect(a.x + a.w / 2 - 70, body + 22, 26, 3, '#55606f');
+                cv.text('BASE', a.x + a.w / 2 - 36, body + 30, 20, DIM, { font: LABF, spacing: 2 });
+            }
+            dynoPlot(cv, a.x + 76, body + 48, a.w - 152, a.y + a.h - body - 86, cur, base);
+
+            // the peaks: two boxes stacked; while a pull records, the power now in the top one
+            const bh = (a.h - gap) / 2, rx = a.x + a.w + gap;
+            const delta = (v, b) => (G.isNum(v) && G.isNum(b) && Math.abs(v - b) >= 0.5 ? [(v > b ? '+' : '') + Math.round(v - b), v > b ? GREEN : RED] : null);
+            const peak = (b, label, col, val, unit, rpm, dl, extra) => {
+                const bd = panel(cv, b.x, b.y, b.w, b.h, label, col);
+                const size = fitSize(cv, G.isNum(val) ? String(Math.round(val)) : '--', 110, b.w - 50, unit, 30);
+                figure(cv, b.x + b.w / 2, (bd + b.y + b.h - 34) / 2 + size * 0.36, G.isNum(val) ? String(Math.round(val)) : '--', size, WHITE, unit, 30);
+                row3(cv, b.x, b.y + b.h - 16, b.w, [rpm ? ['@', rpm] : null, extra, dl ? ['', dl[0], dl[1]] : null]);
+            };
+            const B1 = { x: rx, y: a.y, w: rw, h: bh }, B2 = { x: rx, y: a.y + bh + gap, w: rw, h: bh };
+            if (rec) {
+                peak(B1, 'AHORA', RED, G.isNum(live.power) ? live.power / HP_W : null, 'hp', thousands(d.rpm || 0), null, null);
+            } else {
+                const bp = base && base !== cur ? base : null;
+                peak(B1, 'HP', HPC, cur ? cur.peakP / HP_W : null, 'hp', cur && thousands(cur.peakPrpm), cur && bp ? delta(cur.peakP / HP_W, bp.peakP / HP_W) : null,
+                    cur ? ['RUEDAS', String(Math.round(cur.peakP * (1 - cur.loss / 100) / HP_W))] : null);
+            }
+            const bp = base && base !== cur ? base : null;
+            peak(B2, 'LB-FT', TQC, cur ? cur.peakT * LBFT_NM : null, 'lb-ft', cur && thousands(cur.peakTrpm), cur && bp ? delta(cur.peakT * LBFT_NM, bp.peakT * LBFT_NM) : null, null);
+        }
+
         function pickList(cv, y0, bottom) {
             const key = 'g' + (picking + 1), cur = slots()[picking];
             cv.text('RECUADRO ' + (picking + 1), 16, y0 + 32, 24, WHITE, { font: LABF, spacing: 3 });
@@ -745,6 +817,7 @@ mgu.run({
                 else if (page === P_CALC) pCalc(cv, top, bottom, tankNow(d));
                 else if (page === P_DA) pDa(cv, top, bottom, readings(d));
                 else if (page === P_TIME) pTimes(cv, top, bottom, readings(d));
+                else if (page === P_DYNO) pDyno(cv, top, bottom, d);
                 else pSet(cv, top, bottom);
                 G.frame(cv, t, TABS, page, [d.demo && { text: 'DEMO' }]);
                 return ui.image('MAIN_GFX', raw);

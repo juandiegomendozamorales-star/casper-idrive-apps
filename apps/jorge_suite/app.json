@@ -1,7 +1,7 @@
 {
   "id": "jorge_suite",
   "title": "PEREA PERFORMANCE",
-  "description": "ESSENTIALS, etanol y density altitud en una sola app",
+  "description": "ESSENTIALS, etanol, density altitud y dyno en una sola app",
   "version": "0.6.0",
   "vendor": "Perea Performance",
   "loggingId": "OAJ5",
@@ -41,6 +41,9 @@
       "statusGearboxDrive": "s",
       "DataPowerTrain2": "s",
       "_optional": "cambio engranado (Gear)"
+    },
+    "de.bmw.infotainment.vehicle.CDS2": {
+      "statusLongitudinalAccelerationMassCenter": "rs"
     }
   },
   "screens": [
@@ -453,6 +456,22 @@
           "mph"
         ]
       ],
+      "hidden": true
+    },
+    {
+      "key": "dynoKg",
+      "label": "Peso con piloto y gasolina",
+      "type": "number",
+      "unit": "kg",
+      "default": 1850,
+      "hidden": true
+    },
+    {
+      "key": "dynoLoss",
+      "label": "Perdida de transmision",
+      "type": "number",
+      "unit": "%",
+      "default": 15,
       "hidden": true
     },
     {
