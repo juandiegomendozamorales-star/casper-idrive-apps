@@ -412,7 +412,7 @@ mgu.run({
         }
 
         /* ================= AJUSTES: three groups ================= */
-        const GROUPS = ['ESSENTIALS', 'ETANOL', 'DENSITY'];
+        const GROUPS = ['ESSENTIALS', 'ETANOL', 'DENSITY', 'DYNO'];
         let group = 0;
         const ITEMS = [
             VALUES.map((v) => ({ label: v.label, keys: [v.min, v.max], unit: '°F', list: true })),
@@ -427,6 +427,10 @@ mgu.run({
                 { label: 'DA VERDE HASTA', key: 'daLimit', unit: 'm', by: 50, lo: 0, hi: 5000, dec: 0, fmt: (x) => thousands(x) },
                 { label: 'TRAP SPEED EN', key: 'trapUnit', unit: '', fmt: (x) => (x === 'mph' ? 'MPH' : 'KM/H'),
                     go: () => { settings.set('trapUnit', settings.get('trapUnit') === 'mph' ? 'kmh' : 'mph'); return render(); } },
+            ],
+            [
+                { label: 'PESO CON PILOTO Y GASOLINA', key: 'dynoKg', unit: 'kg', by: 10, lo: 1000, hi: 3000, dec: 0, fmt: (x) => thousands(x) },
+                { label: 'PERDIDA DE TRANSMISION', key: 'dynoLoss', unit: '%', by: 1, lo: 0, hi: 30, dec: 0, fmt: (x) => String(Math.round(x)) },
             ],
         ];
         function renderSet(cv, top, bottom) {
@@ -646,14 +650,17 @@ mgu.run({
             const body = panel(cv, a.x, a.y, a.w, a.h, 'TU PASADA AQUI', '#c9d3e0');
             panel(cv, b.x, b.y, b.w, b.h, 'A NIVEL DEL MAR', GREEN);
             const y1 = body + 130, y2 = a.y + a.h - 70;
-            G.button(cv, ctxTheme, a.x + 30, y1 - bs / 2, bs, bs, '-', () => nudge('et', -0.01, 6, 25, 2), { key: 'et-' });
-            G.button(cv, ctxTheme, a.x + a.w - 30 - bs, y1 - bs / 2, bs, bs, '+', () => nudge('et', 0.01, 6, 25, 2), { key: 'et+' });
-            figure(cv, a.x + a.w / 2, y1 + 150 * 0.36, et.toFixed(2), 150, WHITE, 's', 40);
+            // the time: -0.5 / +0.5 on the outside, - / + (0.01) inside them
+            G.button(cv, ctxTheme, a.x + 30, y1 - bs / 2, bs, bs, '-0.5', () => nudge('et', -0.5, 6, 25, 2), { key: 'et--' });
+            G.button(cv, ctxTheme, a.x + 30 + bs + 12, y1 - bs / 2, bs, bs, '-', () => nudge('et', -0.01, 6, 25, 2), { key: 'et-' });
+            G.button(cv, ctxTheme, a.x + a.w - 30 - bs * 2 - 12, y1 - bs / 2, bs, bs, '+', () => nudge('et', 0.01, 6, 25, 2), { key: 'et+' });
+            G.button(cv, ctxTheme, a.x + a.w - 30 - bs, y1 - bs / 2, bs, bs, '+0.5', () => nudge('et', 0.5, 6, 25, 2), { key: 'et++' });
+            figure(cv, a.x + a.w / 2, y1 + 130 * 0.36, et.toFixed(2), 130, WHITE, 's', 36);
             G.button(cv, ctxTheme, a.x + 30, y2 - bs / 2, bs, bs, '-', () => nudge('trap', -1 / tk, 40, 250, 3), { key: 'trap-' });
             G.button(cv, ctxTheme, a.x + a.w - 30 - bs, y2 - bs / 2, bs, bs, '+', () => nudge('trap', 1 / tk, 40, 250, 3), { key: 'trap+' });
             cv.text('TRAP', a.x + a.w / 2, y2 - 52, 20, DIM, { font: LABF, align: 'center', spacing: 3 });
             figure(cv, a.x + a.w / 2, y2 + 80 * 0.36, String(Math.round(trap * tk)), 80, WHITE, tu, 28);
-            figure(cv, b.x + b.w / 2, y1 + 150 * 0.36, f ? (et / f).toFixed(2) : '--', 150, GREEN, f ? 's' : '', 40);
+            figure(cv, b.x + b.w / 2, y1 + 130 * 0.36, f ? (et / f).toFixed(2) : '--', 130, GREEN, f ? 's' : '', 36);
             cv.text('TRAP', b.x + b.w / 2, y2 - 52, 20, DIM, { font: LABF, align: 'center', spacing: 3 });
             figure(cv, b.x + b.w / 2, y2 + 80 * 0.36, f ? String(Math.round(trap * f * tk)) : '--', 80, GREEN, f ? tu : '', 28);
         }
@@ -857,7 +864,7 @@ mgu.run({
             });
         }
         function pSet(cv, top, bottom) {
-            const gw = 260, gx0 = W / 2 - gw * 1.5;
+            const gw = 260, gx0 = W / 2 - gw * GROUPS.length / 2;
             GROUPS.forEach((g, i) => {
                 G.button(cv, ctxTheme, gx0 + gw * i + 10, top + 2, gw - 20, 46, g, () => { group = i; return render(); }, { key: 'grp' + i, primary: i === group });
             });

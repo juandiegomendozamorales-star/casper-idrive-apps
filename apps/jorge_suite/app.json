@@ -2,7 +2,7 @@
   "id": "jorge_suite",
   "title": "PEREA PERFORMANCE",
   "description": "ESSENTIALS, etanol, density altitud y dyno en una sola app",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "vendor": "Perea Performance",
   "loggingId": "OAJ5",
   "mguHmi": [
@@ -463,7 +463,7 @@
       "label": "Peso con piloto y gasolina",
       "type": "number",
       "unit": "kg",
-      "default": 1850,
+      "default": 1750,
       "hidden": true
     },
     {

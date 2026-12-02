@@ -31,7 +31,7 @@ function start(env) {
     const demoStore = { runs: [], baseline: null };
     const store = () => (car.data().demo ? demoStore : saved);
     const save = () => { try { fs.writeFileSync(FILE, JSON.stringify(saved)); } catch (e) { log.warn('dyno save: ' + e); } };
-    const kg = () => Number(settings.get('dynoKg')) || 1850, loss = () => Number(settings.get('dynoLoss')) || 0;
+    const kg = () => Number(settings.get('dynoKg')) || 1750, loss = () => Number(settings.get('dynoLoss')) || 0;
 
     let pull = null, lastT = 0, last = null, cleared = false;
     const live = { power: null, state: 'idle', until: 0 };
